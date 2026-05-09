@@ -481,8 +481,20 @@ async def checkout_status(session_id: str, request: Request):
     api_key = os.environ.get("STRIPE_API_KEY")
     host = str(request.base_url)
     stripe = StripeCheckout(api_key=api_key, webhook_url=f"{host}api/webhook/stripe")
-    status = await stripe.get_checkout_status(session_id)
     txn = await db.payment_transactions.find_one({"session_id": session_id}, {"_id": 0})
+    try:
+        status = await stripe.get_checkout_status(session_id)
+    except Exception as e:
+        # Stripe SDK raised — fallback to cached txn so frontend polling never blows up
+        logging.warning(f"Stripe status lookup failed for {session_id}: {e}")
+        if txn:
+            return {
+                "status": txn.get("status", "unknown"),
+                "payment_status": txn.get("payment_status", "unpaid"),
+                "order_id": txn.get("order_id"),
+                "amount": txn.get("amount", 0.0),
+            }
+        raise HTTPException(status_code=404, detail="Unknown checkout session")
     new_payment_status = status.payment_status
     new_status = status.status
     if txn:

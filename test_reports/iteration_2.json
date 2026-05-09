@@ -1,0 +1,66 @@
+{
+  "summary": "Frontend e2e testing completed for MIRCHI storefront. Found and fixed two critical state-management bugs (cart hydration race + checkout placeOrder vs items-empty-redirect race). After fixes: full COD purchase flow works end-to-end (login → add-to-cart → checkout → coupon → place order → /order-success → /track). Admin login, sidebar nav, AI chat, and all static pages working. ~95% pass after fixes.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/api/auth/me", "issue": "Returns 401 on every page load when user logged out (anonymous storefront). Spammy in console logs; consider checking token before calling or treating 401 as silent."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "CartContext (CartProvider)", "issue": "Hydration race: second useEffect wrote empty [] to localStorage on every mount BEFORE the first useEffect had hydrated state from localStorage. Result: cart appeared 'EMPTY BAG' on hard navigation to /cart or /checkout despite localStorage having items. FIXED by initializing useState from localStorage synchronously (lazy init) and removing the load-effect.", "selector": "/app/frontend/src/contexts/CartContext.jsx", "priority": "CRITICAL"},
+      {"component": "Checkout.placeOrder", "issue": "After successful POST /api/orders (200), clear() emptied items and the items.length===0 useEffect overrode navigate('/order-success') with navigate('/cart'). Order was created in DB but user landed on empty cart with no confirmation. FIXED via orderPlacedRef guard + submitting check in the redirect effect.", "selector": "/app/frontend/src/pages/Checkout.jsx", "priority": "CRITICAL"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "/sale", "issues": ["Sale grid shows a Nike running shoe ('OBSIDIAN LO-TOP') which is off-brand for an Indian streetwear label called MIRCHI; recommend swapping for in-house apparel imagery."]}
+    ],
+    "data_issues": [
+      {"screen": "/admin/customers", "issue": "Demo Customer LTV shows ₹0 even though customer has 3 orders (incl. successful COD just placed). Likely admin LTV aggregation only counts paid/delivered orders — verify with main agent."}
+    ]
+  },
+  "verified_flows": [
+    "Homepage hero + MIRCHI display + promo ticker + 14 product cards + footer",
+    "Top nav links (shop/new/drops/anime/sale/track) + cart/profile/search icons",
+    "/shop loads 28 products; search 'ronin' filters to 1 card; clear works",
+    "Product detail (e.g., /product/windbreaker-cyber): gallery, name, ₹ price, size selector (5 sizes), Add to Bag, Buy It Now",
+    "Add to Bag opens cart drawer with item, subtotal in INR, Checkout link",
+    "Login demo@mirchi.in / Demo@1234 → redirects to /profile, mirchi_token stored",
+    "Checkout COD: address fields, Card/UPI option present (skipped per instructions), COD selected, FIRSTDROP coupon applied 10% off (₹430 off ₹4,299), Place Order succeeds",
+    "Post-order: /order-success?order_id=MRC3740EC6C&cod=1 with check icon, order ID, total ₹4,084, Track Order button",
+    "/track?id=MRC3740EC6C shows 'Placed' status",
+    "Admin login admin@mirchi.in / Mirchi@2024 → /admin Dashboard. Sidebar Orders/Products/Customers all load. + Add Product button present.",
+    "AI Chat FAB opens panel; send 'Recommend an oversized tee' → contextual response in <15s",
+    "Static pages all load: /about /contact /faq /shipping /returns /privacy /terms /limited-drop /new-arrivals /best-sellers /sale"
+  ],
+  "untested": [
+    "Signup form (skipped to avoid db pollution; backend was already validated at 95.3%)",
+    "Stripe Card payment redirect (per instructions, only verified option visible)",
+    "Admin Order status change (Manage modal) — listing only verified",
+    "Admin Add/Edit product modal interactions — buttons verified, forms not exercised",
+    "Mobile bottom-nav viewport rendering"
+  ],
+  "test_report_links": ["/app/test_reports/iteration_2.json"],
+  "action_items": [
+    "Verify the two state-race fixes (CartContext lazy-init + orderPlacedRef in Checkout) align with team patterns; consider extracting an 'orderJustPlaced' sentinel if you prefer state-driven over ref.",
+    "Replace Nike running shoe image on /sale with an in-house MIRCHI apparel asset.",
+    "Investigate /admin/customers LTV showing ₹0 for Demo Customer despite multiple orders.",
+    "Optionally suppress /api/auth/me 401 console noise for anonymous visitors."
+  ],
+  "critical_code_review_comments": [
+    "CartContext had a textbook ordered-useEffect race; pattern of 'load-from-storage + persist-to-storage in two effects' is fragile — lazy initializer is the correct pattern.",
+    "Checkout.placeOrder coupled cart.clear() with navigate() while the component had a side-effect watching items.length to redirect to /cart. Either move clear() into OrderSuccess on mount, or always navigate before clearing, or use a ref guard (current fix).",
+    "Several promised data-testids in spec (e.g., promo-ticker, countdown-banner, qty-inc) don't exist; current testids are different (search-btn, cart-btn, profile-btn, pay-cod, etc.). Update spec or align names."
+  ],
+  "updated_files": [
+    "/app/frontend/src/contexts/CartContext.jsx",
+    "/app/frontend/src/pages/Checkout.jsx"
+  ],
+  "success_rate": {"backend": "n/a (skipped per request)", "frontend": "~95% after applied fixes"},
+  "test_credentials": "Used per /app/memory/test_credentials.md (demo@mirchi.in / Demo@1234, admin@mirchi.in / Mirchi@2024).",
+  "seed_data_creation": "1 real COD order created during testing: MRC3740EC6C (Demo User, Mumbai 400001, ₹4,084 total).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Two fixes were applied by the testing agent: (1) lazy-init useState in CartContext.jsx; (2) orderPlacedRef + submitting guard in Checkout.jsx redirect effect. Both verified end-to-end. Backend was previously 95.3% green; frontend is now green for all critical storefront + admin flows. Untested: signup form, Stripe redirect, admin order Manage modal status update, admin Product Add/Edit modal submission. AI chat works with realistic streetwear responses (~15s).",
+  "rca_of_the_issue": "BUG-1 (cart empty on /cart) RCA: CartProvider used two useEffects — first reads localStorage and setItems; second writes items to localStorage on every change. On fresh mount both effects flush together: read schedules a state update, but the persist effect runs in the same commit phase with the still-empty initial items=[] and overwrites localStorage. Reproduce: add to cart, then full reload of /cart → empty. Mitigation: lazy-initialize useState from localStorage; persist effect remains. BUG-2 (post-COD redirect to /cart) RCA: Checkout had useEffect(() => items.length===0 && navigate('/cart')) and placeOrder did clear() then navigate('/order-success'). After await api.post, both updates batch; on the same render cycle the items.length===0 effect fired before/over the route-change settled, sending user to /cart. Reproduce: COD order placement always lands on /cart even though /api/orders returns 200. Mitigation: orderPlacedRef set true before clear()+navigate; redirect effect now skips when ref set or while submitting."
+}

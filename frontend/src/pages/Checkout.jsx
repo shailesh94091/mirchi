@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { useCart } from "../contexts/CartContext";
 import { useAuth } from "../contexts/AuthContext";
@@ -27,10 +27,11 @@ export default function Checkout() {
   const [paymentMethod, setPaymentMethod] = useState("cod");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const orderPlacedRef = useRef(false);
 
   useEffect(() => {
-    if (items.length === 0) navigate("/cart");
-  }, [items.length, navigate]);
+    if (items.length === 0 && !submitting && !orderPlacedRef.current) navigate("/cart");
+  }, [items.length, navigate, submitting]);
 
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
@@ -71,6 +72,7 @@ export default function Checkout() {
         return;
       }
       // COD success
+      orderPlacedRef.current = true;
       clear();
       navigate(`/order-success?order_id=${r.data.order.order_id}&cod=1`);
     } catch (e) {
