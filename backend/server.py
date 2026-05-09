@@ -764,7 +764,7 @@ async def admin_list_customers(request: Request):
     for u in users:
         cnt = await db.orders.count_documents({"user_id": u["user_id"]})
         total = 0.0
-        async for o in db.orders.find({"user_id": u["user_id"], "payment_status": "paid"}, {"_id": 0, "total": 1}):
+        async for o in db.orders.find({"user_id": u["user_id"], "$or": [{"payment_status": "paid"}, {"payment_method": "cod"}]}, {"_id": 0, "total": 1}):
             total += o.get("total", 0)
         u["order_count"] = cnt
         u["lifetime_value"] = round(total, 2)

@@ -139,7 +139,7 @@ PRODUCTS = [
      "price": 6499.0, "compare_at_price": 7999.0, "category": "sneakers", "collection": "limited",
      "description": "Italian leather lo-tops with custom MIRCHI sole unit. Each pair hand-numbered.",
      "images": [
-         "https://images.unsplash.com/photo-1542291026-7eec264c27ff?w=900&q=80",
+         "https://images.unsplash.com/photo-1525966222134-fcfa99b8ae77?w=900&q=80",
          "https://images.unsplash.com/photo-1600185365483-26d7a4cc7519?w=900&q=80",
      ], "tags": ["sneakers", "limited"], "is_limited": True, "stock": 24, "rating": 4.9, "sold_count": 98,
      "sizes": ["UK6","UK7","UK8","UK9","UK10","UK11"]},

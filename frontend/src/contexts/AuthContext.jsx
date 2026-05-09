@@ -8,6 +8,12 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
 
   const fetchMe = useCallback(async () => {
+    // Skip /me if no token to avoid 401 console noise on anonymous storefront
+    if (!localStorage.getItem("mirchi_token") && !document.cookie.includes("session_token")) {
+      setUser(null);
+      setLoading(false);
+      return;
+    }
     try {
       const r = await api.get("/auth/me");
       setUser(r.data);
