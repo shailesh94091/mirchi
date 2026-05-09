@@ -28,6 +28,7 @@ from models import (
     ChatRequest, ChatResponse,
     PaymentTransaction, CheckoutSessionInit, CheckoutStatusOut,
     AdminLogin, DashboardStats,
+    InfluencerApplication, WholesaleApplication,
     Coupon, gen_id, now_utc,
 )
 from auth_utils import (
@@ -827,7 +828,8 @@ def _heuristic_size(height, weight, fit_pref, sizes):
 
 # ==================== NOTIFICATIONS (stubs) ====================
 @api.post("/notifications/influencer-application")
-async def influencer_app(body: dict):
+async def influencer_app(payload: InfluencerApplication):
+    body = payload.model_dump()
     body["created_at"] = iso(now_utc())
     body["status"] = "pending"
     await db.influencer_applications.insert_one(body)
@@ -836,7 +838,8 @@ async def influencer_app(body: dict):
 
 
 @api.post("/notifications/wholesale-application")
-async def wholesale_app(body: dict):
+async def wholesale_app(payload: WholesaleApplication):
+    body = payload.model_dump()
     body["created_at"] = iso(now_utc())
     body["status"] = "pending"
     await db.wholesale_applications.insert_one(body)
