@@ -4,6 +4,7 @@ import api, { formatINR } from "../lib/api";
 import { useCart } from "../contexts/CartContext";
 import { useAuth } from "../contexts/AuthContext";
 import ProductCard from "../components/ProductCard";
+import SizeRecommender from "../components/SizeRecommender";
 
 export default function ProductDetail() {
   const { slug } = useParams();
@@ -149,7 +150,7 @@ export default function ProductDetail() {
             <div className="mb-6">
               <div className="flex justify-between items-center mb-3">
                 <h3 className="font-bold uppercase tracking-[0.2em] text-[11px] text-white">Size</h3>
-                <button className="text-on-surface-variant hover:text-white text-[11px] uppercase tracking-widest underline-grow">Size Guide</button>
+                <SizeRecommender productSlug={product.slug} sizes={product.sizes} onPicked={(s) => setSize(s)} />
               </div>
               <div className="flex flex-wrap gap-2">
                 {product.sizes.map((s) => (

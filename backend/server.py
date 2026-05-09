@@ -605,6 +605,137 @@ async def chat_history(session_id: str):
     return {"messages": msgs}
 
 
+# ==================== AI SIZE RECOMMENDER ====================
+@api.post("/ai/size-recommend")
+async def ai_size_recommend(body: dict):
+    api_key = os.environ.get("EMERGENT_LLM_KEY")
+    if not api_key:
+        raise HTTPException(500, "AI not configured")
+    height = body.get("height_cm")
+    weight = body.get("weight_kg")
+    fit_pref = body.get("fit_preference", "regular")  # tight | regular | oversized
+    product_slug = body.get("product_slug")
+    available_sizes = body.get("available_sizes", ["S", "M", "L", "XL", "XXL"])
+    if not height or not weight:
+        raise HTTPException(400, "height_cm and weight_kg required")
+    product = await db.products.find_one({"slug": product_slug}, {"_id": 0}) if product_slug else None
+    fit_info = product.get("fit", "Oversized") if product else "Oversized"
+
+    sys_msg = (
+        "You are a fashion sizing assistant for MIRCHI streetwear. Given height (cm), weight (kg), and fit preference, "
+        "recommend ONE size from the available sizes list. Output ONLY a JSON object with keys: "
+        '{"size": "M", "confidence": 0.85, "reasoning": "..."} . No other text. '
+        "Note: MIRCHI fits run oversized by default. Adjust accordingly."
+    )
+    msg = (f"Product: {product['name'] if product else 'streetwear tee'}. "
+           f"Default fit: {fit_info}. Available sizes: {', '.join(available_sizes)}. "
+           f"Customer: {height}cm, {weight}kg, prefers '{fit_pref}' fit. "
+           f"Recommend the best size as JSON.")
+
+    chat = LlmChat(api_key=api_key, session_id=f"size_{uuid.uuid4().hex[:8]}", system_message=sys_msg).with_model("anthropic", "claude-sonnet-4-5-20250929")
+    try:
+        reply = await chat.send_message(UserMessage(text=msg))
+        import json as _json
+        # Try to parse JSON from reply
+        text = str(reply).strip()
+        # Strip markdown fences if any
+        if text.startswith("```"):
+            text = text.strip("`").replace("json\n", "", 1).strip()
+        try:
+            data = _json.loads(text)
+        except Exception:
+            # Fallback simple heuristic
+            data = _heuristic_size(height, weight, fit_pref, available_sizes)
+            data["reasoning"] = (data.get("reasoning") or "") + " (Heuristic fallback)"
+    except Exception:
+        data = _heuristic_size(height, weight, fit_pref, available_sizes)
+    if data.get("size") not in available_sizes:
+        data["size"] = available_sizes[len(available_sizes) // 2]
+    return data
+
+
+def _heuristic_size(height, weight, fit_pref, sizes):
+    # Crude heuristic based on weight, then bump for oversized pref
+    if weight < 55: idx = 0
+    elif weight < 65: idx = 1
+    elif weight < 75: idx = 2
+    elif weight < 90: idx = 3
+    else: idx = 4
+    if fit_pref == "oversized": idx += 1
+    if fit_pref == "tight": idx -= 1
+    idx = max(0, min(len(sizes) - 1, idx))
+    return {"size": sizes[idx], "confidence": 0.78, "reasoning": f"Based on {height}cm/{weight}kg with {fit_pref} preference."}
+
+
+# ==================== NOTIFICATIONS (stubs) ====================
+@api.post("/notifications/influencer-application")
+async def influencer_app(body: dict):
+    body["created_at"] = iso(now_utc())
+    body["status"] = "pending"
+    await db.influencer_applications.insert_one(body)
+    logging.info(f"INFLUENCER APP: {body.get('email')} | {body.get('instagram')}")
+    return {"ok": True, "message": "Application received. We'll be in touch within 48 hours."}
+
+
+@api.post("/notifications/wholesale-application")
+async def wholesale_app(body: dict):
+    body["created_at"] = iso(now_utc())
+    body["status"] = "pending"
+    await db.wholesale_applications.insert_one(body)
+    logging.info(f"WHOLESALE APP: {body.get('business_name')} | {body.get('email')}")
+    return {"ok": True, "message": "Application received. Our wholesale team will respond within 48 hours."}
+
+
+@api.post("/notifications/order/{order_id}")
+async def notify_order(order_id: str, body: dict):
+    """Stub notification dispatcher. In prod: hooks to SendGrid/Resend (email) and Twilio/Gupshup (WhatsApp)."""
+    channel = body.get("channel", "email")  # email | whatsapp | sms
+    message = body.get("message", "")
+    order = await db.orders.find_one({"order_id": order_id}, {"_id": 0})
+    if not order:
+        raise HTTPException(404, "Order not found")
+    log = {
+        "order_id": order_id,
+        "customer_email": order["customer_email"],
+        "customer_phone": order["customer_phone"],
+        "channel": channel,
+        "message": message or f"MIRCHI: Your order {order_id} is now {order['fulfillment_status']}.",
+        "status": "MOCKED_DELIVERED",
+        "sent_at": iso(now_utc()),
+    }
+    await db.notification_logs.insert_one(log)
+    return {"ok": True, "logged": True, "channel": channel}
+
+
+# ==================== COURIER SYNC (Shiprocket / Delhivery mock) ====================
+@api.post("/admin/orders/{order_id}/sync-courier")
+async def admin_sync_courier(order_id: str, body: dict, request: Request):
+    """Mocked courier integration. Replace with real Shiprocket/Delhivery API once keys are added."""
+    await require_admin(request)
+    order = await db.orders.find_one({"order_id": order_id}, {"_id": 0})
+    if not order:
+        raise HTTPException(404, "Order not found")
+    courier = body.get("courier", "Shiprocket")
+    # Simulated response
+    awb = f"{courier[:2].upper()}{uuid.uuid4().hex[:10].upper()}"
+    update = {
+        "courier": courier,
+        "tracking_number": awb,
+        "fulfillment_status": "shipped",
+    }
+    await db.orders.update_one(
+        {"order_id": order_id},
+        {"$set": update, "$push": {"timeline": {
+            "status": "shipped",
+            "label": f"Shipped via {courier}",
+            "note": f"AWB: {awb} (mocked — replace with live {courier} API)",
+            "timestamp": iso(now_utc()),
+        }}}
+    )
+    o = await db.orders.find_one({"order_id": order_id}, {"_id": 0})
+    return {"order": o, "awb": awb, "courier": courier, "mocked": True}
+
+
 # ==================== ADMIN ====================
 @api.get("/admin/dashboard")
 async def admin_dashboard(request: Request):

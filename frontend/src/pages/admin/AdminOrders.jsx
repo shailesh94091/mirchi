@@ -151,6 +151,40 @@ export default function AdminOrders() {
                 <h4 className="font-bold uppercase tracking-[0.2em] text-[11px] text-white mb-3">Update Status</h4>
                 <UpdateStatusForm order={selected} onUpdate={updateStatus} updating={updating} />
               </div>
+
+              {/* Courier Sync + Notifications */}
+              <div className="border-t border-white/5 pt-6 grid grid-cols-1 md:grid-cols-2 gap-3">
+                <button
+                  onClick={async () => {
+                    setUpdating(true);
+                    try {
+                      const r = await api.post(`/admin/orders/${selected.order_id}/sync-courier`, { courier: selected.courier || "Shiprocket" });
+                      setSelected(r.data.order);
+                      await load();
+                      alert(`Synced! AWB: ${r.data.awb} (Mocked — replace with live ${r.data.courier} API)`);
+                    } catch (_) { alert("Sync failed"); } finally { setUpdating(false); }
+                  }}
+                  disabled={updating}
+                  className="flex items-center justify-center gap-2 bg-surface-container-low border border-white/10 hover:border-mirchi-red text-white py-3 font-bold uppercase tracking-widest text-[11px] disabled:opacity-50"
+                  data-testid="sync-courier-btn"
+                >
+                  <span className="material-symbols-outlined text-mirchi-red text-[18px]">sync</span>
+                  Auto-Sync Courier (Shiprocket)
+                </button>
+                <button
+                  onClick={async () => {
+                    try {
+                      await api.post(`/notifications/order/${selected.order_id}`, { channel: "whatsapp", message: `Your MIRCHI order ${selected.order_id} status: ${selected.fulfillment_status}` });
+                      alert("Notification logged (mock — wire SendGrid/Twilio for live).");
+                    } catch (_) { alert("Failed"); }
+                  }}
+                  className="flex items-center justify-center gap-2 bg-surface-container-low border border-white/10 hover:border-mirchi-red text-white py-3 font-bold uppercase tracking-widest text-[11px]"
+                  data-testid="notify-customer-btn"
+                >
+                  <span className="material-symbols-outlined text-mirchi-red text-[18px]">forum</span>
+                  WhatsApp / Email Customer
+                </button>
+              </div>
             </div>
           </div>
         </div>

@@ -175,6 +175,8 @@ export default function TopNav() {
                 ["Sale", "/sale"],
                 ["Track Order", "/track"],
                 ["About", "/about"],
+                ["Wholesale", "/wholesale"],
+                ["Influencers", "/influencers"],
                 ["Contact", "/contact"],
               ].map(([label, to]) => (
                 <Link

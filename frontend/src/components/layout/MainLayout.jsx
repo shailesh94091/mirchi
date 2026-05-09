@@ -4,6 +4,7 @@ import BottomNav from "./BottomNav";
 import Footer from "./Footer";
 import CartDrawer from "../CartDrawer";
 import AIChat from "../AIChat";
+import PWAInstallPrompt from "../PWAInstallPrompt";
 
 export default function MainLayout() {
   const location = useLocation();
@@ -19,6 +20,7 @@ export default function MainLayout() {
       <BottomNav />
       <CartDrawer />
       <AIChat />
+      <PWAInstallPrompt />
       {/* WhatsApp FAB */}
       <a
         href="https://wa.me/919999999999"

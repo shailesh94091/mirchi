@@ -24,6 +24,8 @@ import AdminDashboard from "./pages/admin/AdminDashboard";
 import AdminOrders from "./pages/admin/AdminOrders";
 import AdminProducts from "./pages/admin/AdminProducts";
 import AdminCustomers from "./pages/admin/AdminCustomers";
+import Influencers from "./pages/Influencers";
+import Wholesale from "./pages/Wholesale";
 
 function AppRouter() {
   const location = useLocation();
@@ -54,6 +56,9 @@ function AppRouter() {
         <Route path="/returns" element={<Returns />} />
         <Route path="/privacy" element={<Privacy />} />
         <Route path="/terms" element={<Terms />} />
+        <Route path="/influencers" element={<Influencers />} />
+        <Route path="/wholesale" element={<Wholesale />} />
+        <Route path="/retailer-portal" element={<Wholesale />} />
         <Route path="/login" element={<Login />} />
         <Route path="/signup" element={<Signup />} />
         <Route path="/auth/callback" element={<AuthCallback />} />

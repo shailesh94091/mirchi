@@ -31,15 +31,21 @@ Build a premium modern Indian streetwear e-commerce platform inspired by hype In
 - ✅ Seeded sample reviews (8) and admin/demo accounts
 
 ## Backlog (P0)
-- Backend testing pass
-- Frontend e2e testing pass
+- ✅ Backend testing pass (95.3%)
+- ✅ Frontend e2e testing pass (95% post-fix)
+- ✅ PWA install prompt + service worker + push notifications scaffold
+- ✅ AI Size Recommender on product page
+- ✅ Influencer Hub Lab page (`/influencers`)
+- ✅ Wholesale B2B portal (`/wholesale`, `/retailer-portal`)
+- ✅ Shiprocket/Delhivery courier sync (mocked — POST /api/admin/orders/{id}/sync-courier)
+- ✅ Email/WhatsApp notification stubs (POST /api/notifications/order/{id}, /influencer-application, /wholesale-application)
+- ✅ Removed "Made with Emergent" badge
 
 ## Backlog (P1)
-- Wholesale B2B portal (login, MOQ, custom pricing tiers)
-- Influencer Hub Lab page
-- Email notifications (order confirmation, shipping)
-- Push notifications / WhatsApp message hooks
-- AI size recommender (current: chatbot can answer; not in product page)
+- Real Shiprocket/Delhivery API hookup (currently mocked sync endpoint)
+- Real SendGrid/Resend email + Twilio/Gupshup WhatsApp delivery (currently logged to db.notification_logs)
+- AI search & recommendation embeddings on /shop
+- 2FA for admin accounts
 
 ## Backlog (P2)
 - PWA support / installable

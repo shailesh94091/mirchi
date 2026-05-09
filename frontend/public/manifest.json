@@ -1,0 +1,25 @@
+{
+  "short_name": "MIRCHI",
+  "name": "MIRCHI — Premium Indian Streetwear",
+  "description": "Premium Indian streetwear forged in the underground. Limited drops, surgical precision, made-to-order.",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "type": "image/png",
+      "sizes": "192x192",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "type": "image/png",
+      "sizes": "512x512",
+      "purpose": "any maskable"
+    }
+  ],
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#e31e24",
+  "background_color": "#131313",
+  "orientation": "portrait",
+  "categories": ["shopping", "lifestyle", "fashion"]
+}

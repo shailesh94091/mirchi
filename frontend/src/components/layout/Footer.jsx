@@ -33,8 +33,11 @@ export default function Footer() {
         <div>
           <h3 className="font-bold text-white uppercase text-[11px] tracking-[0.2em] mb-6">Help</h3>
           <ul className="flex flex-col gap-3 text-on-surface-variant text-sm">
-            <li><Link to="/track" className="hover:text-white">Track Order</Link></li>
+            <li><Link to="/wholesale" className="hover:text-white">Wholesale (B2B)</Link></li>
+            <li><Link to="/influencers" className="hover:text-white">Creator Program</Link></li>
+            <li><Link to="/about" className="hover:text-white">About</Link></li>
             <li><Link to="/contact" className="hover:text-white">Contact</Link></li>
+            <li><Link to="/track" className="hover:text-white">Track Order</Link></li>
             <li><Link to="/faq" className="hover:text-white">FAQ</Link></li>
             <li><Link to="/shipping" className="hover:text-white">Shipping Policy</Link></li>
             <li><Link to="/returns" className="hover:text-white">Returns</Link></li>
