@@ -342,6 +342,102 @@ async def list_addresses(request: Request):
     return {"addresses": user.get("addresses", [])}
 
 
+# ==================== BUNDLES ====================
+BUNDLE_RULES = [
+    {"id": "tees-2", "title": "2-TEE BUNDLE", "category": "tees", "min_qty": 2, "discount_percent": 15, "tagline": "Stack 2 tees, save 15%"},
+    {"id": "tees-3", "title": "3-TEE BUNDLE", "category": "tees", "min_qty": 3, "discount_percent": 25, "tagline": "Stack 3 tees, save 25%"},
+    {"id": "hoodies-2", "title": "2-HOODIE BUNDLE", "category": "hoodies", "min_qty": 2, "discount_percent": 20, "tagline": "Layer up. 2 hoodies = 20% off"},
+    {"id": "accessories-3", "title": "ACCESSORIES PACK", "category": "accessories", "min_qty": 3, "discount_percent": 30, "tagline": "3 accessories = 30% off"},
+    {"id": "any-5", "title": "FULL FIT", "category": None, "min_qty": 5, "discount_percent": 12, "tagline": "5+ items = 12% off entire order"},
+]
+
+
+def _compute_bundle_discount(items):
+    """Returns (discount_amount, applied_bundles)."""
+    by_category = {}
+    total_qty = 0
+    for it in items:
+        # Note: items don't have category in CartItem; we'll fetch from product cache
+        total_qty += it.get("quantity", 0)
+    # Build category mapping from cart items by joining products db (cached upstream is too heavy here);
+    # frontend already sends slug — approximate via stored product_id lookup is async, so do it lightweight by tag match in name (avoid).
+    # Cleaner: pass category in CartItem. For backwards compat we recompute via DB at order time.
+    return 0.0, []
+
+
+@api.get("/bundles")
+async def list_bundles():
+    return {"bundles": BUNDLE_RULES}
+
+
+async def _compute_bundle_discount_async(items):
+    """DB-aware: looks up each item's category, then matches BUNDLE_RULES."""
+    if not items:
+        return 0.0, []
+    # Fetch categories for all product_ids
+    pids = list({i["product_id"] for i in items})
+    products = await db.products.find({"product_id": {"$in": pids}}, {"_id": 0, "product_id": 1, "category": 1}).to_list(length=200)
+    cat_map = {p["product_id"]: p["category"] for p in products}
+    # Aggregate qty by category
+    by_cat = {}
+    subtotal_by_cat = {}
+    total_subtotal = 0.0
+    total_qty = 0
+    for it in items:
+        cat = cat_map.get(it["product_id"], "other")
+        qty = it["quantity"]
+        line = it["price"] * qty
+        by_cat[cat] = by_cat.get(cat, 0) + qty
+        subtotal_by_cat[cat] = subtotal_by_cat.get(cat, 0) + line
+        total_subtotal += line
+        total_qty += qty
+
+    # Best matching bundle per rule (apply highest-discount per category, plus any-5 stacked)
+    applied = []
+    discount = 0.0
+    # Per-category: pick the rule with highest discount among satisfied
+    for cat, qty in by_cat.items():
+        best = None
+        for rule in BUNDLE_RULES:
+            if rule["category"] != cat:
+                continue
+            if qty < rule["min_qty"]:
+                continue
+            if best is None or rule["discount_percent"] > best["discount_percent"]:
+                best = rule
+        if best:
+            d = round(subtotal_by_cat[cat] * best["discount_percent"] / 100.0, 2)
+            applied.append({"id": best["id"], "title": best["title"], "discount": d, "category": cat})
+            discount += d
+    # Any-5 rule (applies on remaining net subtotal)
+    any_rule = next((r for r in BUNDLE_RULES if r["category"] is None), None)
+    if any_rule and total_qty >= any_rule["min_qty"]:
+        net = max(0, total_subtotal - discount)
+        d = round(net * any_rule["discount_percent"] / 100.0, 2)
+        if d > 0:
+            applied.append({"id": any_rule["id"], "title": any_rule["title"], "discount": d, "category": "any"})
+            discount += d
+    return round(discount, 2), applied
+
+
+@api.post("/bundles/preview")
+async def bundles_preview(body: dict):
+    """Frontend calls this with current cart items to show savings preview."""
+    items = body.get("items", [])
+    if not items:
+        return {"discount": 0.0, "applied": []}
+    discount, applied = await _compute_bundle_discount_async(items)
+    return {"discount": discount, "applied": applied}
+
+
+# ==================== LOYALTY ====================
+@api.get("/account/loyalty")
+async def get_loyalty(request: Request):
+    user = await require_user(request)
+    history = await db.loyalty_history.find({"user_id": user["user_id"]}, {"_id": 0}).sort("created_at", -1).limit(50).to_list(length=50)
+    return {"points": user.get("loyalty_points", 0), "history": history}
+
+
 # ==================== ORDERS ====================
 def _calculate_totals(items, discount=0.0):
     subtotal = sum(i["price"] * i["quantity"] for i in items)
@@ -358,14 +454,26 @@ async def create_order(payload: OrderCreate, request: Request):
     if not items:
         raise HTTPException(400, "No items in order")
 
-    discount = 0.0
+    coupon_discount = 0.0
     coupon_code = None
+    raw_subtotal = sum(i["price"] * i["quantity"] for i in items)
     if payload.coupon_code:
-        cresp = await validate_coupon({"code": payload.coupon_code, "subtotal": sum(i["price"]*i["quantity"] for i in items)})
-        discount = cresp["discount"]
+        cresp = await validate_coupon({"code": payload.coupon_code, "subtotal": raw_subtotal})
+        coupon_discount = cresp["discount"]
         coupon_code = cresp["code"]
 
-    subtotal, shipping_fee, tax, total = _calculate_totals(items, discount)
+    # Bundle discount (auto)
+    bundle_discount, bundles_applied = await _compute_bundle_discount_async(items)
+
+    # Loyalty redeem (logged-in users only, max 50% of subtotal)
+    loyalty_redeem = 0
+    if user and payload.loyalty_redeem and payload.loyalty_redeem > 0:
+        max_redeem = min(user.get("loyalty_points", 0), int(raw_subtotal * 0.5))
+        loyalty_redeem = max(0, min(int(payload.loyalty_redeem), max_redeem))
+
+    total_discount = round(coupon_discount + bundle_discount + loyalty_redeem, 2)
+
+    subtotal, shipping_fee, tax, total = _calculate_totals(items, total_discount)
     order_id = f"MRC{uuid.uuid4().hex[:8].upper()}"
     addr = payload.shipping_address.model_dump()
     timeline = [{
@@ -382,7 +490,11 @@ async def create_order(payload: OrderCreate, request: Request):
         "customer_phone": addr["phone"],
         "items": items,
         "subtotal": subtotal,
-        "discount": discount,
+        "discount": total_discount,
+        "coupon_discount": coupon_discount,
+        "bundle_discount": bundle_discount,
+        "loyalty_redeem": loyalty_redeem,
+        "bundles_applied": bundles_applied,
         "shipping_fee": shipping_fee,
         "tax": tax,
         "total": total,
@@ -401,6 +513,38 @@ async def create_order(payload: OrderCreate, request: Request):
     }
     await db.orders.insert_one(doc)
     doc.pop("_id", None)
+
+    # Deduct loyalty points immediately if redeemed
+    if user and loyalty_redeem > 0:
+        await db.users.update_one(
+            {"user_id": user["user_id"]},
+            {"$inc": {"loyalty_points": -loyalty_redeem}}
+        )
+        await db.loyalty_history.insert_one({
+            "user_id": user["user_id"],
+            "type": "redeem",
+            "amount": -loyalty_redeem,
+            "order_id": order_id,
+            "description": f"Redeemed {loyalty_redeem} pts on order {order_id}",
+            "created_at": iso(now_utc()),
+        })
+
+    # Award points on COD immediately (paid status set later for Stripe via webhook)
+    if user and payload.payment_method == "cod":
+        earned = int(subtotal * 0.01)  # 1% earnback
+        if earned > 0:
+            await db.users.update_one(
+                {"user_id": user["user_id"]},
+                {"$inc": {"loyalty_points": earned}}
+            )
+            await db.loyalty_history.insert_one({
+                "user_id": user["user_id"],
+                "type": "earn",
+                "amount": earned,
+                "order_id": order_id,
+                "description": f"Earned {earned} pts from order {order_id}",
+                "created_at": iso(now_utc()),
+            })
 
     if payload.payment_method == "stripe":
         api_key = os.environ.get("STRIPE_API_KEY")
@@ -429,7 +573,7 @@ async def create_order(payload: OrderCreate, request: Request):
             "currency": "INR",
             "status": "initiated",
             "payment_status": "unpaid",
-            "metadata": {"order_id": order_id},
+            "metadata": {"order_id": order_id, "user_id": user["user_id"] if user else None},
             "created_at": iso(now_utc()),
         })
         return {"order": doc, "checkout_url": session.url, "session_id": session.session_id}
@@ -505,16 +649,30 @@ async def checkout_status(session_id: str, request: Request):
             )
             order_id = txn.get("order_id")
             if order_id:
-                await db.orders.update_one(
-                    {"order_id": order_id, "payment_status": {"$ne": "paid"}},
-                    {"$set": {"payment_status": "paid", "fulfillment_status": "confirmed"},
-                     "$push": {"timeline": {
-                         "status": "confirmed",
-                         "label": "Payment Confirmed",
-                         "note": "Payment received. Forwarding to print partner.",
-                         "timestamp": iso(now_utc()),
-                     }}}
-                )
+                order = await db.orders.find_one({"order_id": order_id}, {"_id": 0})
+                if order and order.get("payment_status") != "paid":
+                    await db.orders.update_one(
+                        {"order_id": order_id, "payment_status": {"$ne": "paid"}},
+                        {"$set": {"payment_status": "paid", "fulfillment_status": "confirmed"},
+                         "$push": {"timeline": {
+                             "status": "confirmed",
+                             "label": "Payment Confirmed",
+                             "note": "Payment received. Forwarding to print partner.",
+                             "timestamp": iso(now_utc()),
+                         }}}
+                    )
+                    # Award loyalty points (1% earnback) on Stripe paid orders
+                    user_id = (txn.get("metadata") or {}).get("user_id")
+                    if user_id and order:
+                        earned = int(order.get("subtotal", 0) * 0.01)
+                        if earned > 0:
+                            await db.users.update_one({"user_id": user_id}, {"$inc": {"loyalty_points": earned}})
+                            await db.loyalty_history.insert_one({
+                                "user_id": user_id, "type": "earn", "amount": earned,
+                                "order_id": order_id,
+                                "description": f"Earned {earned} pts from order {order_id}",
+                                "created_at": iso(now_utc()),
+                            })
         else:
             await db.payment_transactions.update_one(
                 {"session_id": session_id},

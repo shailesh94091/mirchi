@@ -52,6 +52,7 @@ export default function TopNav() {
               ["Shop", "/shop"],
               ["New", "/new-arrivals"],
               ["Drops", "/limited-drop"],
+              ["Bundles", "/bundles"],
               ["Anime", "/collections/anime"],
               ["Sale", "/sale"],
               ["Track", "/track"],

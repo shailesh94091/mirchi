@@ -25,6 +25,7 @@ export default function Footer() {
             <li><Link to="/new-arrivals" className="hover:text-white">New Arrivals</Link></li>
             <li><Link to="/best-sellers" className="hover:text-white">Bestsellers</Link></li>
             <li><Link to="/limited-drop" className="hover:text-white">Limited Drop</Link></li>
+            <li><Link to="/bundles" className="hover:text-white">Bundle Deals</Link></li>
             <li><Link to="/sale" className="hover:text-white">Sale</Link></li>
             <li><Link to="/collections/anime" className="hover:text-white">Anime Collection</Link></li>
           </ul>

@@ -20,9 +20,9 @@ export default function Profile() {
       <p className="text-on-surface-variant mb-10">{user.email}</p>
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-10">
-        <Stat label="Loyalty Points" value={user.loyalty_points || 0} accent />
+        <Stat label="Loyalty Points" value={user.loyalty_points || 0} accent suffix="pts · 1 pt = ₹1" />
         <Stat label="Wishlist" value={user.wishlist?.length || 0} />
-        <Stat label="Tier" value="STREET" />
+        <Stat label="Tier" value={(user.loyalty_points || 0) >= 1000 ? "GOLD" : (user.loyalty_points || 0) >= 250 ? "SILVER" : "STREET"} />
         <Stat label="Member Since" value={new Date(user.created_at).getFullYear()} />
       </div>
 
@@ -31,6 +31,7 @@ export default function Profile() {
           ["", "Overview"],
           ["orders", "My Orders"],
           ["wishlist", "Wishlist"],
+          ["loyalty", "Loyalty"],
           ["addresses", "Addresses"],
         ].map(([p, l]) => (
           <NavLink
@@ -55,10 +56,11 @@ export default function Profile() {
   );
 }
 
-const Stat = ({ label, value, accent = false }) => (
+const Stat = ({ label, value, accent = false, suffix = null }) => (
   <div className={`bg-surface-container border ${accent ? "border-mirchi-red/40" : "border-white/5"} p-5`}>
     <p className="text-[11px] uppercase tracking-widest font-bold text-on-surface-variant mb-2">{label}</p>
     <p className={`font-display text-2xl font-bold ${accent ? "text-mirchi-red" : "text-white"}`}>{value}</p>
+    {suffix && <p className="text-[10px] uppercase tracking-widest text-on-surface-variant mt-1">{suffix}</p>}
   </div>
 );
 
@@ -207,3 +209,42 @@ export function ProfileAddresses() {
     </div>
   );
 }
+
+export function ProfileLoyalty() {
+  const [data, setData] = useState({ points: 0, history: [] });
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    api.get("/account/loyalty").then((r) => setData(r.data)).catch(() => {}).finally(() => setLoading(false));
+  }, []);
+  if (loading) return <p className="text-on-surface-variant">Loading…</p>;
+  return (
+    <div className="space-y-6" data-testid="profile-loyalty">
+      <div className="bg-surface-container border border-mirchi-red/40 p-8 text-center">
+        <p className="text-[11px] uppercase tracking-widest text-on-surface-variant font-bold mb-2">Available Balance</p>
+        <p className="font-display text-6xl text-mirchi-red font-extrabold">{data.points}</p>
+        <p className="text-[11px] uppercase tracking-widest text-white font-bold mt-1">{data.points} pts · {`₹${data.points}`} REDEEMABLE</p>
+        <p className="text-on-surface-variant text-sm mt-4 max-w-md mx-auto">Earn 1% back on every order. Redeem at checkout up to 50% of subtotal. 1 pt = ₹1.</p>
+        <Link to="/shop" className="mt-6 inline-block bg-mirchi-red text-white px-8 py-3 font-bold uppercase tracking-widest text-xs mirchi-glow">Shop & Earn</Link>
+      </div>
+      <div className="bg-surface-container border border-white/5 p-6">
+        <h3 className="font-bold uppercase tracking-[0.2em] text-[11px] text-white mb-4">History</h3>
+        {data.history.length === 0 ? <p className="text-on-surface-variant text-sm">No activity yet. Place an order to start earning.</p> : (
+          <ul className="divide-y divide-white/5">
+            {data.history.map((h, i) => (
+              <li key={i} className="py-3 flex justify-between items-center">
+                <div>
+                  <p className="text-white text-sm font-bold uppercase tracking-widest">{h.type === "earn" ? "EARNED" : "REDEEMED"}</p>
+                  <p className="text-on-surface-variant text-[11px]">{h.description}</p>
+                </div>
+                <span className={`font-display font-bold text-lg ${h.amount > 0 ? "text-green-400" : "text-mirchi-red"}`}>
+                  {h.amount > 0 ? "+" : ""}{h.amount} pts
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+

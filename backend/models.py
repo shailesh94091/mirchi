@@ -130,6 +130,7 @@ class OrderCreate(BaseModel):
     shipping_address: AddressIn
     payment_method: str = "cod"  # cod | stripe
     coupon_code: Optional[str] = None
+    loyalty_redeem: int = 0  # points to redeem (1 point = ₹1)
     notes: Optional[str] = ""
     origin_url: str  # used for Stripe redirect URLs
 

@@ -13,7 +13,7 @@ import OrderTracking from "./pages/OrderTracking";
 import Login from "./pages/Login";
 import Signup from "./pages/Signup";
 import AuthCallback from "./pages/AuthCallback";
-import Profile, { ProfileOverview, ProfileOrders, ProfileWishlist, ProfileAddresses } from "./pages/Profile";
+import Profile, { ProfileOverview, ProfileOrders, ProfileWishlist, ProfileAddresses, ProfileLoyalty } from "./pages/Profile";
 import { About, Contact, FAQ, Shipping, Returns, Privacy, Terms } from "./pages/StaticPages";
 import NewArrivals from "./pages/shop/NewArrivals";
 import BestSellers from "./pages/shop/BestSellers";
@@ -26,6 +26,7 @@ import AdminProducts from "./pages/admin/AdminProducts";
 import AdminCustomers from "./pages/admin/AdminCustomers";
 import Influencers from "./pages/Influencers";
 import Wholesale from "./pages/Wholesale";
+import Bundles from "./pages/Bundles";
 
 function AppRouter() {
   const location = useLocation();
@@ -59,6 +60,7 @@ function AppRouter() {
         <Route path="/influencers" element={<Influencers />} />
         <Route path="/wholesale" element={<Wholesale />} />
         <Route path="/retailer-portal" element={<Wholesale />} />
+        <Route path="/bundles" element={<Bundles />} />
         <Route path="/login" element={<Login />} />
         <Route path="/signup" element={<Signup />} />
         <Route path="/auth/callback" element={<AuthCallback />} />
@@ -66,6 +68,7 @@ function AppRouter() {
           <Route index element={<ProfileOverview />} />
           <Route path="orders" element={<ProfileOrders />} />
           <Route path="wishlist" element={<ProfileWishlist />} />
+          <Route path="loyalty" element={<ProfileLoyalty />} />
           <Route path="addresses" element={<ProfileAddresses />} />
         </Route>
       </Route>

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useCart } from "../contexts/CartContext";
 import { useAuth } from "../contexts/AuthContext";
@@ -27,11 +27,24 @@ export default function Checkout() {
   const [paymentMethod, setPaymentMethod] = useState("cod");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const orderPlacedRef = useRef(false);
+
+  // bundle + loyalty
+  const [bundlePreview, setBundlePreview] = useState({ discount: 0, applied: [] });
+  const [loyaltyRedeem, setLoyaltyRedeem] = useState(0);
+  const loyaltyBalance = user?.loyalty_points || 0;
+  const maxRedeem = Math.min(loyaltyBalance, Math.floor(subtotal * 0.5));
 
   useEffect(() => {
-    if (items.length === 0 && !submitting && !orderPlacedRef.current) navigate("/cart");
-  }, [items.length, navigate, submitting]);
+    if (items.length === 0) navigate("/cart");
+  }, [items.length, navigate]);
+
+  useEffect(() => {
+    if (items.length === 0) { setBundlePreview({ discount: 0, applied: [] }); return; }
+    const t = setTimeout(() => {
+      api.post("/bundles/preview", { items }).then((r) => setBundlePreview(r.data)).catch(() => {});
+    }, 200);
+    return () => clearTimeout(t);
+  }, [items]);
 
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
@@ -46,9 +59,11 @@ export default function Checkout() {
     }
   };
 
+  const totalDiscount = discount + (bundlePreview.discount || 0) + loyaltyRedeem;
   const shipping = subtotal >= 1499 ? 0 : 99;
   const tax = Math.round(subtotal * 0.05 * 100) / 100;
-  const total = subtotal - discount + shipping + tax;
+  const total = Math.max(0, subtotal - totalDiscount + shipping + tax);
+  const earnPoints = Math.floor(subtotal * 0.01);
 
   const placeOrder = async () => {
     setError("");
@@ -63,6 +78,7 @@ export default function Checkout() {
         shipping_address: form,
         payment_method: paymentMethod,
         coupon_code: discount > 0 ? coupon.toUpperCase() : null,
+        loyalty_redeem: loyaltyRedeem,
         notes: "",
         origin_url: window.location.origin,
       });
@@ -71,8 +87,6 @@ export default function Checkout() {
         window.location.href = r.data.checkout_url;
         return;
       }
-      // COD success
-      orderPlacedRef.current = true;
       clear();
       navigate(`/order-success?order_id=${r.data.order.order_id}&cod=1`);
     } catch (e) {
@@ -109,28 +123,51 @@ export default function Checkout() {
             </div>
           </div>
 
+          {/* Loyalty Redemption */}
+          {user && loyaltyBalance > 0 && (
+            <div className="bg-surface-container border border-mirchi-red/30 p-6 md:p-8" data-testid="loyalty-redeem-section">
+              <div className="flex items-center justify-between mb-5">
+                <div>
+                  <h2 className="font-bold uppercase tracking-[0.2em] text-[11px] text-white">02 — Loyalty Redemption</h2>
+                  <p className="text-on-surface-variant text-sm mt-1">You have <span className="text-mirchi-red font-bold">{loyaltyBalance} points</span> · 1 pt = ₹1</p>
+                </div>
+                <span className="material-symbols-outlined text-mirchi-red text-3xl" style={{ fontVariationSettings: "'FILL' 1" }}>workspace_premium</span>
+              </div>
+              <div className="space-y-3">
+                <div className="flex items-center gap-4">
+                  <input
+                    type="range"
+                    min={0}
+                    max={maxRedeem}
+                    step={10}
+                    value={loyaltyRedeem}
+                    onChange={(e) => setLoyaltyRedeem(parseInt(e.target.value))}
+                    className="flex-1 accent-mirchi-red"
+                    data-testid="loyalty-slider"
+                  />
+                  <div className="text-right min-w-[100px]">
+                    <p className="font-display text-2xl text-mirchi-red font-bold leading-none">-{formatINR(loyaltyRedeem)}</p>
+                    <p className="text-[10px] uppercase tracking-widest text-on-surface-variant font-bold mt-1">{loyaltyRedeem} pts</p>
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  {[0, Math.floor(maxRedeem * 0.25), Math.floor(maxRedeem * 0.5), maxRedeem].map((v, i) => (
+                    <button key={i} onClick={() => setLoyaltyRedeem(v)} className={`px-3 py-1.5 border text-xs uppercase tracking-widest font-bold ${loyaltyRedeem === v ? "border-mirchi-red text-white bg-mirchi-red/10" : "border-white/10 text-on-surface-variant hover:border-white"}`}>
+                      {v === 0 ? "None" : v === maxRedeem ? "Max" : formatINR(v)}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-on-surface-variant text-[11px] uppercase tracking-widest">Cap: 50% of subtotal · You'll earn {earnPoints} pts on this order</p>
+              </div>
+            </div>
+          )}
+
           {/* Payment */}
           <div className="bg-surface-container border border-white/5 p-6 md:p-8">
-            <h2 className="font-bold uppercase tracking-[0.2em] text-[11px] text-white mb-5">02 — Payment Method</h2>
+            <h2 className="font-bold uppercase tracking-[0.2em] text-[11px] text-white mb-5">{user && loyaltyBalance > 0 ? "03" : "02"} — Payment Method</h2>
             <div className="space-y-3">
-              <PayOption
-                id="stripe"
-                active={paymentMethod === "stripe"}
-                onClick={() => setPaymentMethod("stripe")}
-                icon="credit_card"
-                title="Card / UPI / Net Banking"
-                subtitle="Secured by Stripe — instant confirmation"
-                badges={["VISA", "MC", "UPI"]}
-              />
-              <PayOption
-                id="cod"
-                active={paymentMethod === "cod"}
-                onClick={() => setPaymentMethod("cod")}
-                icon="payments"
-                title="Cash on Delivery"
-                subtitle="Pay when your drop arrives. Pan-India."
-                badges={["COD", "₹0 EXTRA"]}
-              />
+              <PayOption id="stripe" active={paymentMethod === "stripe"} onClick={() => setPaymentMethod("stripe")} icon="credit_card" title="Card / UPI / Net Banking" subtitle="Secured by Stripe — instant confirmation" badges={["VISA", "MC", "UPI"]} />
+              <PayOption id="cod" active={paymentMethod === "cod"} onClick={() => setPaymentMethod("cod")} icon="payments" title="Cash on Delivery" subtitle="Pay when your drop arrives. Pan-India." badges={["COD", "₹0 EXTRA"]} />
             </div>
           </div>
         </div>
@@ -152,15 +189,25 @@ export default function Checkout() {
               </div>
             ))}
           </div>
+
+          {bundlePreview.applied.length > 0 && (
+            <div className="border border-mirchi-red/40 bg-mirchi-red/5 p-3" data-testid="bundle-savings">
+              <p className="text-mirchi-red font-bold uppercase tracking-widest text-[11px] mb-2 flex items-center gap-1.5">
+                <span className="material-symbols-outlined text-[16px]" style={{ fontVariationSettings: "'FILL' 1" }}>local_fire_department</span>
+                Bundle Savings
+              </p>
+              {bundlePreview.applied.map((b, i) => (
+                <div key={i} className="flex justify-between text-xs mt-1">
+                  <span className="text-white uppercase tracking-widest">{b.title}</span>
+                  <span className="text-mirchi-red font-bold">-{formatINR(b.discount)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
           <div className="border-t border-white/10 pt-4">
             <div className="flex gap-2 mb-2">
-              <input
-                value={coupon}
-                onChange={(e) => setCoupon(e.target.value.toUpperCase())}
-                placeholder="COUPON CODE"
-                className="flex-1 bg-surface-container-low border border-white/10 px-3 py-2.5 text-white text-xs uppercase tracking-widest focus:border-mirchi-red outline-none"
-                data-testid="checkout-coupon"
-              />
+              <input value={coupon} onChange={(e) => setCoupon(e.target.value.toUpperCase())} placeholder="COUPON CODE" className="flex-1 bg-surface-container-low border border-white/10 px-3 py-2.5 text-white text-xs uppercase tracking-widest focus:border-mirchi-red outline-none" data-testid="checkout-coupon" />
               <button onClick={applyCoupon} className="bg-mirchi-red text-white px-4 font-bold uppercase text-[11px] tracking-widest" data-testid="checkout-apply-coupon">Apply</button>
             </div>
             {couponError && <p className="text-mirchi-red text-[11px]">{couponError}</p>}
@@ -169,7 +216,9 @@ export default function Checkout() {
           </div>
           <div className="space-y-2 text-sm">
             <Row label="Subtotal" v={formatINR(subtotal)} />
-            {discount > 0 && <Row label="Discount" v={`- ${formatINR(discount)}`} cls="text-green-400" />}
+            {discount > 0 && <Row label="Coupon" v={`- ${formatINR(discount)}`} cls="text-green-400" />}
+            {bundlePreview.discount > 0 && <Row label="Bundle" v={`- ${formatINR(bundlePreview.discount)}`} cls="text-mirchi-red" />}
+            {loyaltyRedeem > 0 && <Row label={`Loyalty (${loyaltyRedeem} pts)`} v={`- ${formatINR(loyaltyRedeem)}`} cls="text-mirchi-red" />}
             <Row label="Shipping" v={shipping === 0 ? "FREE" : formatINR(shipping)} />
             <Row label="GST (5%)" v={formatINR(tax)} />
           </div>
@@ -177,13 +226,11 @@ export default function Checkout() {
             <span className="font-display uppercase font-bold text-white">Total</span>
             <span className="font-display uppercase font-bold text-mirchi-red text-xl">{formatINR(total)}</span>
           </div>
+          {user && earnPoints > 0 && (
+            <p className="text-[10px] uppercase tracking-widest text-mirchi-red font-bold text-center">▲ You'll earn {earnPoints} loyalty points</p>
+          )}
           {error && <p className="text-mirchi-red text-sm">{error}</p>}
-          <button
-            onClick={placeOrder}
-            disabled={submitting}
-            className="w-full bg-mirchi-red text-white py-4 font-bold uppercase tracking-[0.2em] text-xs mirchi-glow disabled:opacity-50"
-            data-testid="place-order-btn"
-          >
+          <button onClick={placeOrder} disabled={submitting} className="w-full bg-mirchi-red text-white py-4 font-bold uppercase tracking-[0.2em] text-xs mirchi-glow disabled:opacity-50" data-testid="place-order-btn">
             {submitting ? "Processing…" : `Place Order — ${formatINR(total)}`}
           </button>
           <p className="text-on-surface-variant text-[10px] text-center uppercase tracking-widest">By placing this order, you agree to our Terms & Privacy.</p>
@@ -199,17 +246,11 @@ const Field = ({ label, value, onChange, className = "", testId }) => (
     <input value={value} onChange={(e) => onChange(e.target.value)} className="w-full bg-transparent border-b border-white/15 focus:border-mirchi-red outline-none py-2.5 text-white placeholder-on-surface-variant" data-testid={testId} />
   </div>
 );
-
 const Row = ({ label, v, cls = "text-white" }) => (
   <div className="flex justify-between"><span className="text-on-surface-variant">{label}</span><span className={cls}>{v}</span></div>
 );
-
 const PayOption = ({ id, active, onClick, icon, title, subtitle, badges }) => (
-  <button
-    onClick={onClick}
-    className={`w-full text-left flex items-center gap-4 p-4 border ${active ? "border-mirchi-red bg-mirchi-red/5" : "border-white/10 hover:border-white/30"}`}
-    data-testid={`pay-${id}`}
-  >
+  <button onClick={onClick} className={`w-full text-left flex items-center gap-4 p-4 border ${active ? "border-mirchi-red bg-mirchi-red/5" : "border-white/10 hover:border-white/30"}`} data-testid={`pay-${id}`}>
     <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${active ? "border-mirchi-red" : "border-white/30"}`}>
       {active && <span className="w-2.5 h-2.5 bg-mirchi-red rounded-full" />}
     </div>
