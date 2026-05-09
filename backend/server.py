@@ -1,89 +1,793 @@
-from fastapi import FastAPI, APIRouter
+"""MIRCHI Streetwear - FastAPI backend."""
+from fastapi import FastAPI, APIRouter, Request, HTTPException, Depends, Response
+from fastapi.responses import JSONResponse
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
+import asyncio
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
+from typing import Optional, List, Dict, Any
+from datetime import datetime, timezone, timedelta
 import uuid
-from datetime import datetime, timezone
-
 
 ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / '.env')
+load_dotenv(ROOT_DIR / ".env")
 
-# MongoDB connection
-mongo_url = os.environ['MONGO_URL']
+mongo_url = os.environ["MONGO_URL"]
+db_name = os.environ["DB_NAME"]
 client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
+db = client[db_name]
 
-# Create the main app without a prefix
-app = FastAPI()
+from models import (
+    User, SignupRequest, LoginRequest, AddressIn,
+    Product, ProductCreate,
+    CartItem, OrderCreate, Order, OrderStatusUpdate,
+    Review, ReviewCreate,
+    ChatRequest, ChatResponse,
+    PaymentTransaction, CheckoutSessionInit, CheckoutStatusOut,
+    AdminLogin, DashboardStats,
+    Coupon, gen_id, now_utc,
+)
+from auth_utils import (
+    hash_password, verify_password, create_jwt, decode_jwt,
+    get_token_from_request, get_current_user, require_user, require_admin,
+    fetch_emergent_session_data,
+)
 
-# Create a router with the /api prefix
-api_router = APIRouter(prefix="/api")
+from emergentintegrations.payments.stripe.checkout import (
+    StripeCheckout, CheckoutSessionRequest,
+)
+from emergentintegrations.llm.chat import LlmChat, UserMessage
 
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+app = FastAPI(title="MIRCHI Streetwear API")
+api = APIRouter(prefix="/api")
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
 
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
+def iso(dt: datetime) -> str:
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.isoformat()
+
+
+def normalize_user(doc: dict) -> dict:
+    if not doc:
+        return doc
+    doc.pop("_id", None)
+    doc.pop("password_hash", None)
+    return doc
+
+
+@api.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"app": "MIRCHI", "status": "running"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
+# ==================== AUTH ====================
+@api.post("/auth/signup")
+async def signup(payload: SignupRequest):
+    existing = await db.users.find_one({"email": payload.email.lower()}, {"_id": 0})
+    if existing:
+        raise HTTPException(400, "Email already registered")
+    user_id = f"user_{uuid.uuid4().hex[:12]}"
+    doc = {
+        "user_id": user_id,
+        "email": payload.email.lower(),
+        "name": payload.name,
+        "password_hash": hash_password(payload.password),
+        "auth_provider": "email",
+        "role": "customer",
+        "phone": None,
+        "addresses": [],
+        "wishlist": [],
+        "loyalty_points": 0,
+        "created_at": iso(now_utc()),
+    }
+    await db.users.insert_one(doc)
+    token = create_jwt(user_id, payload.email.lower(), "customer")
+    return {"token": token, "user": normalize_user({**doc})}
 
-# Include the router in the main app
-app.include_router(api_router)
+
+@api.post("/auth/login")
+async def login(payload: LoginRequest):
+    user = await db.users.find_one({"email": payload.email.lower()})
+    if not user or not user.get("password_hash"):
+        raise HTTPException(401, "Invalid credentials")
+    if not verify_password(payload.password, user["password_hash"]):
+        raise HTTPException(401, "Invalid credentials")
+    token = create_jwt(user["user_id"], user["email"], user.get("role", "customer"))
+    return {"token": token, "user": normalize_user({**user})}
+
+
+@api.post("/auth/google/session")
+async def google_session(request: Request, response: Response):
+    body = await request.json()
+    session_id = body.get("session_id")
+    if not session_id:
+        raise HTTPException(400, "session_id required")
+    data = await fetch_emergent_session_data(session_id)
+    if not data:
+        raise HTTPException(401, "Invalid session_id")
+    email = (data.get("email") or "").lower()
+    name = data.get("name", "")
+    picture = data.get("picture")
+    session_token = data.get("session_token")
+    user = await db.users.find_one({"email": email})
+    if not user:
+        user_id = f"user_{uuid.uuid4().hex[:12]}"
+        user_doc = {
+            "user_id": user_id,
+            "email": email,
+            "name": name,
+            "picture": picture,
+            "auth_provider": "google",
+            "role": "customer",
+            "addresses": [],
+            "wishlist": [],
+            "loyalty_points": 0,
+            "created_at": iso(now_utc()),
+        }
+        await db.users.insert_one(user_doc)
+        user = user_doc
+    else:
+        if picture and not user.get("picture"):
+            await db.users.update_one({"user_id": user["user_id"]}, {"$set": {"picture": picture}})
+            user["picture"] = picture
+    expires_at = now_utc() + timedelta(days=7)
+    await db.user_sessions.insert_one({
+        "user_id": user["user_id"],
+        "session_token": session_token,
+        "expires_at": iso(expires_at),
+        "created_at": iso(now_utc()),
+    })
+    response.set_cookie(
+        key="session_token",
+        value=session_token,
+        max_age=7 * 24 * 3600,
+        httponly=True,
+        secure=True,
+        samesite="none",
+        path="/",
+    )
+    return {"user": normalize_user({**user}), "session_token": session_token}
+
+
+@api.get("/auth/me")
+async def me(request: Request):
+    user = await get_current_user(request)
+    if not user:
+        raise HTTPException(401, "Not authenticated")
+    return normalize_user({**user})
+
+
+@api.post("/auth/logout")
+async def logout(request: Request, response: Response):
+    token = get_token_from_request(request)
+    if token:
+        await db.user_sessions.delete_many({"session_token": token})
+    response.delete_cookie("session_token", path="/")
+    return {"ok": True}
+
+
+@api.post("/auth/admin/login")
+async def admin_login(payload: AdminLogin):
+    user = await db.users.find_one({"email": payload.email.lower()})
+    if not user or user.get("role") != "admin":
+        raise HTTPException(401, "Invalid admin credentials")
+    if not verify_password(payload.password, user.get("password_hash", "")):
+        raise HTTPException(401, "Invalid admin credentials")
+    token = create_jwt(user["user_id"], user["email"], "admin")
+    return {"token": token, "user": normalize_user({**user})}
+
+
+# ==================== PRODUCTS ====================
+@api.get("/products")
+async def list_products(
+    q: Optional[str] = None,
+    category: Optional[str] = None,
+    collection: Optional[str] = None,
+    size: Optional[str] = None,
+    color: Optional[str] = None,
+    min_price: Optional[float] = None,
+    max_price: Optional[float] = None,
+    sort: Optional[str] = "newest",
+    limit: int = 60,
+    skip: int = 0,
+):
+    query = {"is_active": True}
+    if q:
+        query["$or"] = [
+            {"name": {"$regex": q, "$options": "i"}},
+            {"tags": {"$regex": q, "$options": "i"}},
+            {"description": {"$regex": q, "$options": "i"}},
+        ]
+    if category and category != "all":
+        query["category"] = category
+    if collection and collection != "all":
+        query["collection"] = collection
+    if size:
+        query["sizes"] = size
+    if color:
+        query["colors"] = color
+    if min_price is not None or max_price is not None:
+        pr = {}
+        if min_price is not None: pr["$gte"] = min_price
+        if max_price is not None: pr["$lte"] = max_price
+        query["price"] = pr
+    sort_map = {
+        "newest": [("created_at", -1)],
+        "price_asc": [("price", 1)],
+        "price_desc": [("price", -1)],
+        "popular": [("sold_count", -1)],
+        "rating": [("rating", -1)],
+    }
+    cursor = db.products.find(query, {"_id": 0}).sort(sort_map.get(sort, [("created_at", -1)])).skip(skip).limit(limit)
+    items = await cursor.to_list(length=limit)
+    total = await db.products.count_documents(query)
+    return {"items": items, "total": total}
+
+
+@api.get("/products/featured/sections")
+async def featured_sections():
+    new_drops = await db.products.find({"is_new": True, "is_active": True}, {"_id": 0}).limit(6).to_list(length=6)
+    bestsellers = await db.products.find({"is_bestseller": True, "is_active": True}, {"_id": 0}).limit(6).to_list(length=6)
+    limited = await db.products.find({"is_limited": True, "is_active": True}, {"_id": 0}).limit(6).to_list(length=6)
+    anime = await db.products.find({"collection": "anime", "is_active": True}, {"_id": 0}).limit(4).to_list(length=4)
+    return {"new_drops": new_drops, "bestsellers": bestsellers, "limited": limited, "anime": anime}
+
+
+@api.get("/products/{slug}")
+async def get_product(slug: str):
+    product = await db.products.find_one({"slug": slug, "is_active": True}, {"_id": 0})
+    if not product:
+        raise HTTPException(404, "Product not found")
+    related = await db.products.find(
+        {"category": product["category"], "slug": {"$ne": slug}, "is_active": True},
+        {"_id": 0}
+    ).limit(4).to_list(length=4)
+    reviews = await db.reviews.find({"product_id": product["product_id"]}, {"_id": 0}).sort("created_at", -1).limit(20).to_list(length=20)
+    return {"product": product, "related": related, "reviews": reviews}
+
+
+# ==================== REVIEWS ====================
+@api.post("/reviews")
+async def create_review(payload: ReviewCreate, request: Request):
+    user = await get_current_user(request)
+    name = user["name"] if user else "Anonymous"
+    user_id = user["user_id"] if user else None
+    doc = {
+        "review_id": f"rev_{uuid.uuid4().hex[:10]}",
+        "product_id": payload.product_id,
+        "user_id": user_id,
+        "user_name": name,
+        "rating": payload.rating,
+        "title": payload.title or "",
+        "body": payload.body,
+        "verified": user is not None,
+        "created_at": iso(now_utc()),
+    }
+    await db.reviews.insert_one(doc)
+    await db.products.update_one(
+        {"product_id": payload.product_id},
+        {"$inc": {"review_count": 1}}
+    )
+    doc.pop("_id", None)
+    return doc
+
+
+# ==================== COUPONS ====================
+@api.post("/coupons/validate")
+async def validate_coupon(body: dict):
+    code = (body.get("code") or "").upper().strip()
+    subtotal = float(body.get("subtotal", 0))
+    coupon = await db.coupons.find_one({"code": code, "is_active": True}, {"_id": 0})
+    if not coupon:
+        raise HTTPException(404, "Invalid coupon")
+    if subtotal < coupon.get("min_order", 0):
+        raise HTTPException(400, f"Minimum order ₹{coupon['min_order']} required")
+    if coupon.get("used_count", 0) >= coupon.get("max_uses", 99999):
+        raise HTTPException(400, "Coupon limit reached")
+    if coupon["discount_type"] == "percent":
+        discount = round(subtotal * coupon["discount_value"] / 100, 2)
+    else:
+        discount = float(coupon["discount_value"])
+    discount = min(discount, subtotal)
+    return {"code": code, "discount": discount, "description": coupon.get("description", "")}
+
+
+# ==================== WISHLIST ====================
+@api.get("/wishlist")
+async def get_wishlist(request: Request):
+    user = await require_user(request)
+    ids = user.get("wishlist", [])
+    if not ids:
+        return {"items": []}
+    items = await db.products.find({"product_id": {"$in": ids}, "is_active": True}, {"_id": 0}).to_list(length=200)
+    return {"items": items}
+
+
+@api.post("/wishlist/toggle")
+async def toggle_wishlist(body: dict, request: Request):
+    user = await require_user(request)
+    pid = body.get("product_id")
+    if not pid:
+        raise HTTPException(400, "product_id required")
+    if pid in user.get("wishlist", []):
+        await db.users.update_one({"user_id": user["user_id"]}, {"$pull": {"wishlist": pid}})
+        return {"in_wishlist": False}
+    await db.users.update_one({"user_id": user["user_id"]}, {"$addToSet": {"wishlist": pid}})
+    return {"in_wishlist": True}
+
+
+# ==================== ADDRESSES ====================
+@api.post("/account/addresses")
+async def add_address(payload: AddressIn, request: Request):
+    user = await require_user(request)
+    addr = payload.model_dump()
+    addr["address_id"] = f"addr_{uuid.uuid4().hex[:10]}"
+    if addr.get("is_default"):
+        await db.users.update_one({"user_id": user["user_id"]},
+                                  {"$set": {"addresses.$[].is_default": False}})
+    await db.users.update_one({"user_id": user["user_id"]},
+                              {"$push": {"addresses": addr}})
+    fresh = await db.users.find_one({"user_id": user["user_id"]}, {"_id": 0})
+    return {"addresses": fresh.get("addresses", [])}
+
+
+@api.get("/account/addresses")
+async def list_addresses(request: Request):
+    user = await require_user(request)
+    return {"addresses": user.get("addresses", [])}
+
+
+# ==================== ORDERS ====================
+def _calculate_totals(items, discount=0.0):
+    subtotal = sum(i["price"] * i["quantity"] for i in items)
+    shipping_fee = 0.0 if subtotal >= 1499 else 99.0
+    tax = round(subtotal * 0.05, 2)
+    total = round(subtotal - discount + shipping_fee + tax, 2)
+    return subtotal, shipping_fee, tax, total
+
+
+@api.post("/orders")
+async def create_order(payload: OrderCreate, request: Request):
+    user = await get_current_user(request)
+    items = [i.model_dump() for i in payload.items]
+    if not items:
+        raise HTTPException(400, "No items in order")
+
+    discount = 0.0
+    coupon_code = None
+    if payload.coupon_code:
+        cresp = await validate_coupon({"code": payload.coupon_code, "subtotal": sum(i["price"]*i["quantity"] for i in items)})
+        discount = cresp["discount"]
+        coupon_code = cresp["code"]
+
+    subtotal, shipping_fee, tax, total = _calculate_totals(items, discount)
+    order_id = f"MRC{uuid.uuid4().hex[:8].upper()}"
+    addr = payload.shipping_address.model_dump()
+    timeline = [{
+        "status": "placed",
+        "label": "Order Placed",
+        "note": "We've received your order.",
+        "timestamp": iso(now_utc()),
+    }]
+    doc = {
+        "order_id": order_id,
+        "user_id": user["user_id"] if user else None,
+        "customer_email": user["email"] if user else f"{addr.get('phone','guest')}@guest.mirchi",
+        "customer_name": addr["full_name"],
+        "customer_phone": addr["phone"],
+        "items": items,
+        "subtotal": subtotal,
+        "discount": discount,
+        "shipping_fee": shipping_fee,
+        "tax": tax,
+        "total": total,
+        "currency": "INR",
+        "coupon_code": coupon_code,
+        "payment_method": payload.payment_method,
+        "payment_status": "pending",
+        "payment_session_id": None,
+        "fulfillment_status": "placed",
+        "shipping_address": addr,
+        "tracking_number": None,
+        "courier": None,
+        "timeline": timeline,
+        "notes": payload.notes or "",
+        "created_at": iso(now_utc()),
+    }
+    await db.orders.insert_one(doc)
+    doc.pop("_id", None)
+
+    if payload.payment_method == "stripe":
+        api_key = os.environ.get("STRIPE_API_KEY")
+        host = payload.origin_url.rstrip("/")
+        webhook_url = f"{host}/api/webhook/stripe"
+        stripe = StripeCheckout(api_key=api_key, webhook_url=webhook_url)
+        success_url = f"{host}/order-success?session_id={{CHECKOUT_SESSION_ID}}&order_id={order_id}"
+        cancel_url = f"{host}/checkout?cancelled=1&order_id={order_id}"
+        amount_inr = float(total)
+        req = CheckoutSessionRequest(
+            amount=amount_inr,
+            currency="inr",
+            success_url=success_url,
+            cancel_url=cancel_url,
+            metadata={"order_id": order_id, "user_email": doc["customer_email"]},
+        )
+        session = await stripe.create_checkout_session(req)
+        await db.orders.update_one({"order_id": order_id},
+                                   {"$set": {"payment_session_id": session.session_id}})
+        await db.payment_transactions.insert_one({
+            "txn_id": f"txn_{uuid.uuid4().hex[:12]}",
+            "user_email": doc["customer_email"],
+            "order_id": order_id,
+            "session_id": session.session_id,
+            "amount": amount_inr,
+            "currency": "INR",
+            "status": "initiated",
+            "payment_status": "unpaid",
+            "metadata": {"order_id": order_id},
+            "created_at": iso(now_utc()),
+        })
+        return {"order": doc, "checkout_url": session.url, "session_id": session.session_id}
+
+    return {"order": doc, "checkout_url": None, "session_id": None}
+
+
+@api.get("/orders/track/{order_id}")
+async def track_order(order_id: str):
+    order = await db.orders.find_one({"order_id": order_id}, {"_id": 0})
+    if not order:
+        raise HTTPException(404, "Order not found")
+    return {
+        "order_id": order["order_id"],
+        "fulfillment_status": order["fulfillment_status"],
+        "payment_status": order["payment_status"],
+        "tracking_number": order.get("tracking_number"),
+        "courier": order.get("courier"),
+        "timeline": order.get("timeline", []),
+        "items": order["items"],
+        "shipping_address": {
+            "city": order["shipping_address"].get("city"),
+            "state": order["shipping_address"].get("state"),
+            "pincode": order["shipping_address"].get("pincode"),
+        },
+        "total": order["total"],
+        "created_at": order["created_at"],
+    }
+
+
+@api.get("/orders/{order_id}")
+async def get_order(order_id: str, request: Request):
+    order = await db.orders.find_one({"order_id": order_id}, {"_id": 0})
+    if not order:
+        raise HTTPException(404, "Order not found")
+    return order
+
+
+@api.get("/orders")
+async def list_my_orders(request: Request):
+    user = await require_user(request)
+    orders = await db.orders.find({"user_id": user["user_id"]}, {"_id": 0}).sort("created_at", -1).to_list(length=200)
+    return {"orders": orders}
+
+
+# ==================== PAYMENT (Stripe) ====================
+@api.get("/checkout/status/{session_id}")
+async def checkout_status(session_id: str, request: Request):
+    api_key = os.environ.get("STRIPE_API_KEY")
+    host = str(request.base_url)
+    stripe = StripeCheckout(api_key=api_key, webhook_url=f"{host}api/webhook/stripe")
+    status = await stripe.get_checkout_status(session_id)
+    txn = await db.payment_transactions.find_one({"session_id": session_id}, {"_id": 0})
+    new_payment_status = status.payment_status
+    new_status = status.status
+    if txn:
+        if new_payment_status == "paid" and txn.get("payment_status") != "paid":
+            await db.payment_transactions.update_one(
+                {"session_id": session_id},
+                {"$set": {"payment_status": "paid", "status": new_status}}
+            )
+            order_id = txn.get("order_id")
+            if order_id:
+                await db.orders.update_one(
+                    {"order_id": order_id, "payment_status": {"$ne": "paid"}},
+                    {"$set": {"payment_status": "paid", "fulfillment_status": "confirmed"},
+                     "$push": {"timeline": {
+                         "status": "confirmed",
+                         "label": "Payment Confirmed",
+                         "note": "Payment received. Forwarding to print partner.",
+                         "timestamp": iso(now_utc()),
+                     }}}
+                )
+        else:
+            await db.payment_transactions.update_one(
+                {"session_id": session_id},
+                {"$set": {"payment_status": new_payment_status, "status": new_status}}
+            )
+    order_id = txn.get("order_id") if txn else None
+    return {
+        "status": new_status,
+        "payment_status": new_payment_status,
+        "order_id": order_id,
+        "amount": (status.amount_total or 0) / 100.0,
+    }
+
+
+@api.post("/webhook/stripe")
+async def stripe_webhook(request: Request):
+    body = await request.body()
+    api_key = os.environ.get("STRIPE_API_KEY")
+    host = str(request.base_url)
+    stripe = StripeCheckout(api_key=api_key, webhook_url=f"{host}api/webhook/stripe")
+    sig = request.headers.get("Stripe-Signature", "")
+    try:
+        event = await stripe.handle_webhook(body, sig)
+    except Exception as e:
+        logging.exception("Stripe webhook error")
+        return {"ok": False, "error": str(e)}
+    if event.payment_status == "paid":
+        await db.payment_transactions.update_one(
+            {"session_id": event.session_id},
+            {"$set": {"payment_status": "paid", "status": "complete"}}
+        )
+        order_id = (event.metadata or {}).get("order_id")
+        if order_id:
+            await db.orders.update_one(
+                {"order_id": order_id, "payment_status": {"$ne": "paid"}},
+                {"$set": {"payment_status": "paid", "fulfillment_status": "confirmed"},
+                 "$push": {"timeline": {
+                     "status": "confirmed",
+                     "label": "Payment Confirmed",
+                     "note": "Webhook: payment received.",
+                     "timestamp": iso(now_utc()),
+                 }}}
+            )
+    return {"ok": True}
+
+
+# ==================== AI CHAT ====================
+@api.post("/ai/chat")
+async def ai_chat(payload: ChatRequest, request: Request):
+    api_key = os.environ.get("EMERGENT_LLM_KEY")
+    if not api_key:
+        raise HTTPException(500, "AI not configured")
+    await db.chat_messages.insert_one({
+        "session_id": payload.session_id,
+        "role": "user",
+        "content": payload.message,
+        "created_at": iso(now_utc()),
+    })
+    system_msg = (
+        "You are MIRCHI's AI Fashion Concierge — a sharp, witty, Gen-Z-savvy assistant for a premium Indian streetwear brand. "
+        "You help with: product recommendations, size guidance, drop release info, order tracking questions, styling tips, brand identity. "
+        "Be concise (max 3-4 short sentences). Use streetwear lingo sparingly. Always recommend specific MIRCHI products by name when relevant. "
+        "Brand voice: bold, unapologetic, surgical precision."
+    )
+    chat = LlmChat(
+        api_key=api_key,
+        session_id=payload.session_id,
+        system_message=system_msg,
+    ).with_model("anthropic", "claude-sonnet-4-5-20250929")
+    user_msg = UserMessage(text=payload.message)
+    try:
+        reply = await chat.send_message(user_msg)
+    except Exception:
+        logging.exception("AI chat error")
+        reply = "Our AI concierge is taking a quick break. Please reach out via WhatsApp or try again in a moment."
+    await db.chat_messages.insert_one({
+        "session_id": payload.session_id,
+        "role": "assistant",
+        "content": str(reply),
+        "created_at": iso(now_utc()),
+    })
+    return {"session_id": payload.session_id, "reply": str(reply)}
+
+
+@api.get("/ai/chat/{session_id}/history")
+async def chat_history(session_id: str):
+    msgs = await db.chat_messages.find({"session_id": session_id}, {"_id": 0}).sort("created_at", 1).limit(50).to_list(length=50)
+    return {"messages": msgs}
+
+
+# ==================== ADMIN ====================
+@api.get("/admin/dashboard")
+async def admin_dashboard(request: Request):
+    await require_admin(request)
+    total_orders = await db.orders.count_documents({})
+    pending_orders = await db.orders.count_documents({"fulfillment_status": {"$in": ["placed", "confirmed", "printing"]}})
+    total_customers = await db.users.count_documents({"role": "customer"})
+    total_products = await db.products.count_documents({"is_active": True})
+    low_stock_count = await db.products.count_documents({"stock": {"$lt": 30}, "is_active": True})
+
+    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    all_orders = await db.orders.find({}, {"_id": 0}).to_list(length=10000)
+
+    today_revenue = 0.0
+    today_orders = 0
+    total_sales = 0.0
+    revenue_by_day: Dict[str, float] = {}
+    orders_by_status = {"placed": 0, "confirmed": 0, "printing": 0, "shipped": 0, "delivered": 0, "cancelled": 0, "out_for_delivery": 0, "returned": 0}
+    for o in all_orders:
+        if o.get("payment_status") == "paid" or o.get("payment_method") == "cod":
+            total_sales += o.get("total", 0)
+        try:
+            created = datetime.fromisoformat(o["created_at"])
+        except Exception:
+            continue
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        if created >= today_start:
+            today_orders += 1
+            today_revenue += o.get("total", 0)
+        if created >= datetime.now(timezone.utc) - timedelta(days=7):
+            d = created.date().isoformat()
+            revenue_by_day[d] = revenue_by_day.get(d, 0) + o.get("total", 0)
+        st = o.get("fulfillment_status", "placed")
+        orders_by_status[st] = orders_by_status.get(st, 0) + 1
+
+    revenue_series = sorted([{"date": k, "revenue": round(v, 2)} for k, v in revenue_by_day.items()], key=lambda x: x["date"])
+    top_products = await db.products.find({}, {"_id": 0}).sort("sold_count", -1).limit(5).to_list(length=5)
+    recent = await db.orders.find({}, {"_id": 0}).sort("created_at", -1).limit(8).to_list(length=8)
+
+    return {
+        "total_sales": round(total_sales, 2),
+        "total_orders": total_orders,
+        "pending_orders": pending_orders,
+        "total_customers": total_customers,
+        "total_products": total_products,
+        "today_orders": today_orders,
+        "today_revenue": round(today_revenue, 2),
+        "low_stock_count": low_stock_count,
+        "top_products": top_products,
+        "revenue_by_day": revenue_series,
+        "orders_by_status": orders_by_status,
+        "recent_orders": recent,
+    }
+
+
+@api.get("/admin/products")
+async def admin_list_products(request: Request, q: Optional[str] = None):
+    await require_admin(request)
+    query: Dict[str, Any] = {}
+    if q:
+        query["$or"] = [
+            {"name": {"$regex": q, "$options": "i"}},
+            {"slug": {"$regex": q, "$options": "i"}},
+        ]
+    items = await db.products.find(query, {"_id": 0}).sort("created_at", -1).to_list(length=500)
+    return {"items": items}
+
+
+@api.post("/admin/products")
+async def admin_create_product(payload: ProductCreate, request: Request):
+    await require_admin(request)
+    existing = await db.products.find_one({"slug": payload.slug}, {"_id": 0})
+    if existing:
+        raise HTTPException(400, "Slug already exists")
+    doc = payload.model_dump()
+    doc.update({
+        "product_id": f"prod_{uuid.uuid4().hex[:10]}",
+        "currency": "INR",
+        "rating": 4.7,
+        "review_count": 0,
+        "sold_count": 0,
+        "is_active": True,
+        "care": "Machine wash cold. Tumble dry low.",
+        "created_at": iso(now_utc()),
+    })
+    await db.products.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.put("/admin/products/{product_id}")
+async def admin_update_product(product_id: str, body: dict, request: Request):
+    await require_admin(request)
+    body.pop("product_id", None)
+    body.pop("_id", None)
+    await db.products.update_one({"product_id": product_id}, {"$set": body})
+    p = await db.products.find_one({"product_id": product_id}, {"_id": 0})
+    return p
+
+
+@api.delete("/admin/products/{product_id}")
+async def admin_delete_product(product_id: str, request: Request):
+    await require_admin(request)
+    await db.products.update_one({"product_id": product_id}, {"$set": {"is_active": False}})
+    return {"ok": True}
+
+
+@api.get("/admin/orders")
+async def admin_list_orders(request: Request, status: Optional[str] = None, q: Optional[str] = None):
+    await require_admin(request)
+    query: Dict[str, Any] = {}
+    if status and status != "all":
+        query["fulfillment_status"] = status
+    if q:
+        query["$or"] = [
+            {"order_id": {"$regex": q, "$options": "i"}},
+            {"customer_email": {"$regex": q, "$options": "i"}},
+            {"customer_name": {"$regex": q, "$options": "i"}},
+        ]
+    items = await db.orders.find(query, {"_id": 0}).sort("created_at", -1).limit(500).to_list(length=500)
+    return {"items": items}
+
+
+@api.put("/admin/orders/{order_id}/status")
+async def admin_update_order_status(order_id: str, payload: OrderStatusUpdate, request: Request):
+    await require_admin(request)
+    label_map = {
+        "placed": "Order Placed", "confirmed": "Payment Confirmed",
+        "printing": "In Production", "shipped": "Shipped",
+        "out_for_delivery": "Out for Delivery", "delivered": "Delivered",
+        "cancelled": "Cancelled", "returned": "Returned",
+    }
+    update: Dict[str, Any] = {"fulfillment_status": payload.fulfillment_status}
+    if payload.tracking_number:
+        update["tracking_number"] = payload.tracking_number
+    if payload.courier:
+        update["courier"] = payload.courier
+    timeline_entry = {
+        "status": payload.fulfillment_status,
+        "label": label_map.get(payload.fulfillment_status, payload.fulfillment_status.title()),
+        "note": payload.note or "",
+        "timestamp": iso(now_utc()),
+    }
+    await db.orders.update_one(
+        {"order_id": order_id},
+        {"$set": update, "$push": {"timeline": timeline_entry}}
+    )
+    o = await db.orders.find_one({"order_id": order_id}, {"_id": 0})
+    return o
+
+
+@api.get("/admin/customers")
+async def admin_list_customers(request: Request):
+    await require_admin(request)
+    users = await db.users.find({"role": "customer"}, {"_id": 0, "password_hash": 0}).sort("created_at", -1).to_list(length=500)
+    for u in users:
+        cnt = await db.orders.count_documents({"user_id": u["user_id"]})
+        total = 0.0
+        async for o in db.orders.find({"user_id": u["user_id"], "payment_status": "paid"}, {"_id": 0, "total": 1}):
+            total += o.get("total", 0)
+        u["order_count"] = cnt
+        u["lifetime_value"] = round(total, 2)
+    return {"items": users}
+
+
+app.include_router(api)
 
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
+    allow_origins=os.environ.get("CORS_ORIGINS", "*").split(","),
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
+
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
     client.close()
+
+
+@app.on_event("startup")
+async def startup():
+    try:
+        await db.users.create_index("email", unique=True)
+        await db.users.create_index("user_id", unique=True)
+        await db.products.create_index("slug", unique=True)
+        await db.products.create_index("product_id", unique=True)
+        await db.orders.create_index("order_id", unique=True)
+        await db.user_sessions.create_index("session_token")
+        await db.payment_transactions.create_index("session_id")
+    except Exception as e:
+        logger.warning(f"Index creation issue: {e}")
+    logger.info("MIRCHI backend started.")

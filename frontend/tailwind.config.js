@@ -1,82 +1,98 @@
 /** @type {import('tailwindcss').Config} */
 module.exports = {
-    darkMode: ["class"],
-    content: [
-    "./src/**/*.{js,jsx,ts,tsx}",
-    "./public/index.html"
-  ],
+  darkMode: ["class"],
+  content: ["./src/**/*.{js,jsx,ts,tsx}", "./public/index.html"],
   theme: {
-  	extend: {
-  		borderRadius: {
-  			lg: 'var(--radius)',
-  			md: 'calc(var(--radius) - 2px)',
-  			sm: 'calc(var(--radius) - 4px)'
-  		},
-  		colors: {
-  			background: 'hsl(var(--background))',
-  			foreground: 'hsl(var(--foreground))',
-  			card: {
-  				DEFAULT: 'hsl(var(--card))',
-  				foreground: 'hsl(var(--card-foreground))'
-  			},
-  			popover: {
-  				DEFAULT: 'hsl(var(--popover))',
-  				foreground: 'hsl(var(--popover-foreground))'
-  			},
-  			primary: {
-  				DEFAULT: 'hsl(var(--primary))',
-  				foreground: 'hsl(var(--primary-foreground))'
-  			},
-  			secondary: {
-  				DEFAULT: 'hsl(var(--secondary))',
-  				foreground: 'hsl(var(--secondary-foreground))'
-  			},
-  			muted: {
-  				DEFAULT: 'hsl(var(--muted))',
-  				foreground: 'hsl(var(--muted-foreground))'
-  			},
-  			accent: {
-  				DEFAULT: 'hsl(var(--accent))',
-  				foreground: 'hsl(var(--accent-foreground))'
-  			},
-  			destructive: {
-  				DEFAULT: 'hsl(var(--destructive))',
-  				foreground: 'hsl(var(--destructive-foreground))'
-  			},
-  			border: 'hsl(var(--border))',
-  			input: 'hsl(var(--input))',
-  			ring: 'hsl(var(--ring))',
-  			chart: {
-  				'1': 'hsl(var(--chart-1))',
-  				'2': 'hsl(var(--chart-2))',
-  				'3': 'hsl(var(--chart-3))',
-  				'4': 'hsl(var(--chart-4))',
-  				'5': 'hsl(var(--chart-5))'
-  			}
-  		},
-  		keyframes: {
-  			'accordion-down': {
-  				from: {
-  					height: '0'
-  				},
-  				to: {
-  					height: 'var(--radix-accordion-content-height)'
-  				}
-  			},
-  			'accordion-up': {
-  				from: {
-  					height: 'var(--radix-accordion-content-height)'
-  				},
-  				to: {
-  					height: '0'
-  				}
-  			}
-  		},
-  		animation: {
-  			'accordion-down': 'accordion-down 0.2s ease-out',
-  			'accordion-up': 'accordion-up 0.2s ease-out'
-  		}
-  	}
+    extend: {
+      colors: {
+        // MIRCHI brand tokens
+        surface: "#131313",
+        "surface-dim": "#0e0e0e",
+        "surface-bright": "#3a3939",
+        "surface-container-lowest": "#0a0a0a",
+        "surface-container-low": "#1c1b1b",
+        "surface-container": "#201f1f",
+        "surface-container-high": "#2a2a2a",
+        "surface-container-highest": "#353534",
+        "on-surface": "#e5e2e1",
+        "on-surface-variant": "#a8a5a4",
+        outline: "#5d3f3c",
+        "outline-variant": "#3a2c2a",
+        primary: "#ffb4ab",
+        "primary-container": "#e31e24",
+        "on-primary-container": "#fffafa",
+        "mirchi-red": "#e31e24",
+        "mirchi-red-dark": "#c00014",
+        // Shadcn fallbacks (will be unused but keep structure intact)
+        background: "#131313",
+        foreground: "#e5e2e1",
+        card: { DEFAULT: "#201f1f", foreground: "#e5e2e1" },
+        popover: { DEFAULT: "#201f1f", foreground: "#e5e2e1" },
+        secondary: { DEFAULT: "#2a2a2a", foreground: "#e5e2e1" },
+        muted: { DEFAULT: "#1c1b1b", foreground: "#a8a5a4" },
+        accent: { DEFAULT: "#2a2a2a", foreground: "#e5e2e1" },
+        destructive: { DEFAULT: "#e31e24", foreground: "#fffafa" },
+        border: "rgba(255,255,255,0.08)",
+        input: "rgba(255,255,255,0.08)",
+        ring: "#e31e24",
+      },
+      fontFamily: {
+        display: ["Syne", "sans-serif"],
+        body: ["Manrope", "sans-serif"],
+        sans: ["Manrope", "sans-serif"],
+      },
+      fontSize: {
+        "display-xl": ["clamp(56px, 12vw, 144px)", { lineHeight: "100%", letterSpacing: "-0.04em", fontWeight: "800" }],
+        "display-lg": ["clamp(40px, 8vw, 96px)", { lineHeight: "100%", letterSpacing: "-0.04em", fontWeight: "800" }],
+        "headline-lg": ["clamp(32px, 5vw, 56px)", { lineHeight: "110%", letterSpacing: "-0.02em", fontWeight: "700" }],
+        "headline-md": ["clamp(24px, 3vw, 32px)", { lineHeight: "120%", fontWeight: "700" }],
+        "label-bold": ["12px", { lineHeight: "100%", letterSpacing: "0.12em", fontWeight: "700" }],
+      },
+      borderRadius: {
+        none: "0",
+        sm: "2px",
+        DEFAULT: "4px",
+        md: "4px",
+        lg: "8px",
+        xl: "12px",
+      },
+      spacing: {
+        gutter: "24px",
+        "section-gap": "120px",
+        "section-gap-sm": "64px",
+      },
+      maxWidth: {
+        container: "1440px",
+      },
+      keyframes: {
+        marquee: {
+          "0%": { transform: "translateX(0)" },
+          "100%": { transform: "translateX(-50%)" },
+        },
+        glow: {
+          "0%, 100%": { boxShadow: "0 0 0 0 rgba(227,30,36,0.0)" },
+          "50%": { boxShadow: "0 0 32px 4px rgba(227,30,36,0.4)" },
+        },
+        "fade-up": {
+          "0%": { opacity: "0", transform: "translateY(24px)" },
+          "100%": { opacity: "1", transform: "translateY(0)" },
+        },
+        "fade-in": {
+          "0%": { opacity: "0" },
+          "100%": { opacity: "1" },
+        },
+        "accordion-down": { from: { height: "0" }, to: { height: "var(--radix-accordion-content-height)" } },
+        "accordion-up": { from: { height: "var(--radix-accordion-content-height)" }, to: { height: "0" } },
+      },
+      animation: {
+        marquee: "marquee 40s linear infinite",
+        glow: "glow 2s ease-in-out infinite",
+        "fade-up": "fade-up 0.7s cubic-bezier(0.22, 1, 0.36, 1) forwards",
+        "fade-in": "fade-in 0.5s ease forwards",
+        "accordion-down": "accordion-down 0.2s ease-out",
+        "accordion-up": "accordion-up 0.2s ease-out",
+      },
+    },
   },
   plugins: [require("tailwindcss-animate")],
 };

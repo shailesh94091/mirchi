@@ -1,0 +1,48 @@
+{
+  "summary": "Backend regression covered 43 endpoint test cases across health, products, auth, coupons, orders, wishlist, addresses, reviews, AI chat (Emergent LLM), and full admin surface. 41/43 PASSED (95.3%). Both failures share the same root cause: GET /api/checkout/status/{session_id} returns HTTP 500 instead of a graceful 4xx when Stripe raises CheckoutError. Every other API behaves per spec — JWT auth, role gating, totals math (5% tax, ₹99 shipping <₹1499 / free >=₹1499), order timeline append, MRC-prefixed order IDs, soft-archive on product delete, coupon flat/percent/min-order/invalid logic, AI chat round-trip + history persistence.",
+  "backend_issues": {
+    "critical": [
+      {
+        "endpoint": "GET /api/checkout/status/{session_id}",
+        "issue": "Unhandled emergentintegrations.payments.stripe.checkout.CheckoutError bubbles up as HTTP 500. Reproduced with both an invalid id ('cs_test_invalid_xyz') and a real session_id that was just returned by POST /api/orders {payment_method:'stripe'}. Stripe SDK raises 'No such checkout.session: ...' and FastAPI returns 500. Frontend polling on /order-success page will see 500s. Fix: wrap `await stripe.get_checkout_status(session_id)` in try/except CheckoutError and return HTTPException(404 or 400) with a descriptive message (or return cached txn status from db.payment_transactions).",
+        "priority": "HIGH"
+      }
+    ],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_mirchi_backend.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "Fix GET /api/checkout/status/{session_id} — catch CheckoutError and return 404 with JSON error body instead of 500. Without this, the order-success polling page will surface 500 errors to users returning from Stripe even on valid sessions if the SDK transiently fails."
+  ],
+  "critical_code_review_comments": [
+    "server.py /api/checkout/status: missing try/except around stripe.get_checkout_status — single source of both production failures.",
+    "server.py /api/orders (line 380): guest customer_email synthesised as f\"{phone}@guest.mirchi\" — '.mirchi' is not a real TLD and would fail strict EmailStr validation if reused; harmless today because field is plain str, but flag for future hardening.",
+    "server.py admin_dashboard: loads ALL orders into memory with `to_list(length=10000)` and aggregates in Python. Will degrade past a few thousand orders — move to MongoDB aggregation pipeline ($match, $group by date, $sum).",
+    "server.py admin_list_customers: N+1 query (one count + one find per user). Use $lookup aggregation when customer count grows.",
+    "server.py /api/auth/google/session: sets Set-Cookie with secure=True samesite='none' but the JWT bearer flow used elsewhere is a separate path — fine, but document which mechanism is canonical to avoid drift.",
+    "server.py logout: only deletes by session_token; JWTs issued via /auth/login remain valid until their exp because there is no JWT denylist. Acceptable for an MVP, worth noting.",
+    "Pydantic EmailStr rejects '.test' / '.local' style TLDs — keep test data on real TLDs (example.com) to avoid 422s in QA seeds.",
+    "models.py Order.shipping_address typed as Dict[str,Any] while server stores a strict shape — consider a typed Pydantic model for safer downstream consumption."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_mirchi_backend.py"
+  ],
+  "success_rate": {
+    "backend": "95.3% (41/43)",
+    "frontend": "not tested (backend-only request)"
+  },
+  "test_credentials": "Admin admin@mirchi.in / Mirchi@2024 — works. Customer demo@mirchi.in / Demo@1234 — works. Coupons MIRCHI100 (flat ₹100, min ₹999), FIRSTDROP (10%) — both validated.",
+  "seed_data_creation": "Tests create transient data only: one signup (test_<uuid>@example.com), one TEST_ admin product (soft-archived in same test), 2 orders (1 COD + 1 Stripe) for demo user, 1 review against ronin-oversized-tee, 1 address. No cleanup performed — volumes are negligible per run.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Re-run `pytest /app/backend/tests/test_mirchi_backend.py -v` after main agent patches the checkout-status handler. The two failing tests are TestStripeStatus::test_checkout_status_unknown and TestStripeStatus::test_checkout_status_real_session. Expected post-fix behaviour: 404 (or 400) JSON response, not 500. All other 41 tests should remain green and form the regression baseline. Test file is idempotent and reusable.",
+  "rca_of_the_issue": "Repro: `curl ${REACT_APP_BACKEND_URL}/api/checkout/status/cs_test_invalid_xyz` -> 500. Backend stack trace in /var/log/supervisor/backend.err.log: emergentintegrations.payments.stripe.checkout.CheckoutError: 'Failed to retrieve session status: ... No such checkout.session: <id>'. Root cause: server.py:484 calls `await stripe.get_checkout_status(session_id)` without exception handling. Mitigation: wrap call in try/except CheckoutError, on error look up payment_transactions by session_id and return its cached status, otherwise raise HTTPException(404, 'Unknown checkout session')."
+}
